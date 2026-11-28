@@ -1,0 +1,6 @@
+{
+  "name": "Silicon AI Assistant",
+  "description": "پلتفرم هوشمند مدیریت ارتباط با مشتریان اینستاگرام — دستیار هوشمند سیلیکون",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
