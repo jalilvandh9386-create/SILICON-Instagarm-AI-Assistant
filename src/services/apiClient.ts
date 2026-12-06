@@ -24,9 +24,7 @@ async function request<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  if (!envConfig.apiBaseUrl) {
-    throw new ApiError('نشانی سرور مرکزی (VITE_API_BASE_URL) تنظیم نشده است.', 503, 'NO_BACKEND_URL');
-  }
+  const base = envConfig.apiBaseUrl?.replace(/\/$/, '') ?? '';
 
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), envConfig.requestTimeoutMs);
@@ -41,7 +39,7 @@ async function request<T>(
   }
 
   try {
-    const response = await fetch(`${envConfig.apiBaseUrl.replace(/\/$/, '')}${path}`, {
+    const response = await fetch(`${base}${path}`, {
       ...options,
       headers,
       signal: controller.signal,

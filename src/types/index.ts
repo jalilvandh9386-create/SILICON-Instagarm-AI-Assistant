@@ -63,6 +63,13 @@ export interface InstagramConnectionState {
   isSimulated: boolean;
 }
 
+export interface MetaPage {
+  id: string;
+  name: string;
+  accessToken: string;
+  instagramAccountId?: string;
+}
+
 export interface AssistantPersonality {
   assistantName: string;
   tone: CommunicationTone;

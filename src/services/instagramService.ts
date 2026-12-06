@@ -12,6 +12,13 @@ export function isValidInstagramUsername(raw: string): boolean {
   return /^[a-z0-9._]{3,30}$/.test(clean) && !clean.includes('..');
 }
 
+export interface MetaPage {
+  id: string;
+  name: string;
+  accessToken: string;
+  instagramAccountId?: string;
+}
+
 export const instagramService = {
   async getStatus(): Promise<InstagramConnectionState> {
     if (!envConfig.useMockApi) {
@@ -22,42 +29,59 @@ export const instagramService = {
   },
 
   /**
-   * Submits a connection request to the backend.
-   * Important: Entering a username NEVER marks the account as connected on its own;
-   * it transitions to 'pending' until backend Meta OAuth & webhook verification completes.
+   * Initiate Facebook OAuth flow. Redirects the browser to the backend auth endpoint,
+   * which then redirects to Facebook login. After success, the backend redirects back
+   * to the frontend with a state token to retrieve the user's pages.
    */
-  async requestConnection(rawUsername: string): Promise<InstagramConnectionState> {
-    const cleanUsername = sanitizeInstagramUsername(rawUsername);
-    if (!isValidInstagramUsername(cleanUsername)) {
-      throw new Error(
-        'نام کاربری اینستاگرام معتبر نیست. از حروف انگلیسی، اعداد، نقطه و زیرخط (حداقل ۳ کاراکتر) استفاده کنید.'
-      );
-    }
+  initiateOAuth(redirectTo?: string): void {
+    const redirectUri = redirectTo || window.location.pathname;
+    const backendUrl = envConfig.backendUrl.replace(/\/$/, '');
+    window.location.href = `${backendUrl}/auth/meta?redirect_to=${encodeURIComponent(redirectUri)}`;
+  },
 
+  /**
+   * Retrieve pages stored by backend after OAuth callback.
+   * Call this after the backend redirects back to the frontend with ?state=xxx.
+   */
+  async getOAuthPages(state: string): Promise<MetaPage[]> {
     if (!envConfig.useMockApi) {
-      return apiClient.post<InstagramConnectionState>('/api/instagram/connect-request', {
-        username: cleanUsername,
-      });
+      const data = await apiClient.get<{ pages: MetaPage[] }>(`/auth/meta/pages?state=${encodeURIComponent(state)}`);
+      return data.pages;
     }
+    return [];
+  },
 
+  /**
+   * Save a selected page connection via backend. The backend will subscribe the page
+   * to the webhook automatically.
+   */
+  async connectPage(page: {
+    pageId: string;
+    pageAccessToken: string;
+    instagramAccountId?: string;
+    instagramUsername?: string;
+    projectId?: string;
+  }): Promise<{ ok: boolean; page: any }> {
+    if (!envConfig.useMockApi) {
+      return apiClient.post<{ ok: boolean; page: any }>('/api/pages', page);
+    }
     await delay(450);
     const state = loadWorkspaceState();
     const nextConnection: InstagramConnectionState = {
-      username: cleanUsername,
-      status: 'pending',
-      requestedAt: new Date().toISOString(),
-      errorMessage: undefined,
+      username: page.instagramUsername || page.pageId,
+      status: 'connected',
+      metaPageName: page.instagramUsername || page.pageId,
+      connectedAt: new Date().toISOString(),
       isSimulated: true,
     };
-    saveWorkspaceState({ ...state, instagram: nextConnection });
-    return nextConnection;
+    saveWorkspaceState({ ...state, instagram: nextConnection, settings: { ...state.settings, isActive: true } });
+    return { ok: true, page };
   },
 
   async disconnect(): Promise<InstagramConnectionState> {
     if (!envConfig.useMockApi) {
       return apiClient.post<InstagramConnectionState>('/api/instagram/disconnect');
     }
-
     await delay(350);
     const state = loadWorkspaceState();
     const nextConnection: InstagramConnectionState = {

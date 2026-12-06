@@ -39,6 +39,17 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      allowedHosts: ['.trycloudflare.com', 'localhost', '127.0.0.1', 'instagram.sibase.ir', '.sibase.ir'],
+      proxy: {
+        '/admin': {
+          target: 'http://localhost:3001',
+          changeOrigin: true,
+        },
+        '/api': {
+          target: 'http://localhost:3001',
+          changeOrigin: true,
+        },
+      },
     },
   };
 });

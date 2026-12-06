@@ -6,6 +6,7 @@ import { businessService } from '../services/businessService';
 import { computeSetupReadiness } from '../services/dashboardService';
 import { instagramService } from '../services/instagramService';
 import { loadWorkspaceState, resetWorkspaceKeepingSession } from '../services/mockDatabase';
+import { envConfig } from '../config/env';
 import type {
   AppRoute,
   AssistantPersonality,
@@ -14,6 +15,7 @@ import type {
   BusinessProfile,
   InstagramConnectionState,
   InstagramConnectionStatus,
+  MetaPage,
   SetupReadinessSummary,
   ToastNotification,
   UserAccount,
@@ -33,7 +35,16 @@ interface AppContextValue {
   loginWithSession: (session: AuthSession) => void;
   logout: () => Promise<void>;
   updateProfile: (patch: Pick<UserAccount, 'fullName' | 'roleTitle'>) => Promise<void>;
-  requestInstagramConnection: (username: string) => Promise<InstagramConnectionState>;
+  getStatus: () => Promise<InstagramConnectionState | undefined>;
+  initiateOAuth: (redirectTo?: string) => void;
+  getOAuthPages: (state: string) => Promise<MetaPage[]>;
+  connectPage: (page: {
+    pageId: string;
+    pageAccessToken: string;
+    instagramAccountId?: string;
+    instagramUsername?: string;
+    projectId?: string;
+  }) => Promise<{ ok: boolean; page: any }>;
   disconnectInstagram: () => Promise<void>;
   simulateInstagramStatus: (
     status: InstagramConnectionStatus,
@@ -50,9 +61,107 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [workspace, setWorkspace] = useState<WorkspaceState>(() => loadWorkspaceState());
-  const [currentRoute, setCurrentRoute] = useState<AppRoute>('dashboard');
+  const [workspace, setWorkspace] = useState<WorkspaceState>(() => {
+    // When not using mock API, start empty and load from backend
+    if (!envConfig.useMockApi) {
+      return {
+        session: null,
+        instagram: {
+          username: '',
+          status: 'disconnected',
+          isSimulated: false,
+        },
+        personality: {
+          assistantName: '',
+          tone: 'warm_friendly',
+          formality: 3,
+          friendliness: 4,
+          responseLength: 'balanced',
+          greetingBehavior: '',
+          emojiUsage: 'moderate',
+          complaintHandling: 'empathetic_escalate',
+          unknownQuestionHandling: 'state_limitation_politely',
+          customInstructions: '',
+        },
+        business: {
+          businessName: '',
+          category: '',
+          description: '',
+          products: [],
+          targetAudience: '',
+          contactPhone: '',
+          websiteOrAddress: '',
+          workingHours: '',
+          shippingPolicy: '',
+          returnPolicy: '',
+          faqs: [],
+        },
+        settings: {
+          isActive: false,
+          respondToDms: true,
+          respondToStoryReplies: true,
+          offHoursAutoNotice: false,
+        },
+      };
+    }
+    return loadWorkspaceState();
+  });
+
+  useEffect(() => {
+    registerAuthTokenProvider(() => workspace.session?.token ?? null);
+  }, [workspace.session]);
+
+  // Load data from backend when not using mock API
+  useEffect(() => {
+    if (envConfig.useMockApi) return;
+
+    let mounted = true;
+
+    async function loadInitialData() {
+      try {
+        // Load Instagram connection status
+        try {
+          const instagram = await instagramService.getStatus();
+          if (mounted) setWorkspace((prev) => ({ ...prev, instagram }));
+        } catch {
+          // Ignore, will show disconnected
+        }
+
+        // Load personality
+        try {
+          const personality = await assistantService.getPersonality();
+          if (mounted) setWorkspace((prev) => ({ ...prev, personality }));
+        } catch {
+          // Ignore, will show empty
+        }
+
+        // Load settings
+        try {
+          const settings = await assistantService.getSettings();
+          if (mounted) setWorkspace((prev) => ({ ...prev, settings }));
+        } catch {
+          // Ignore, will show defaults
+        }
+
+        // Load business profile
+        try {
+          const business = await businessService.getProfile();
+          if (mounted) setWorkspace((prev) => ({ ...prev, business }));
+        } catch {
+          // Ignore, will show empty
+        }
+      } catch {
+        // Silently fail — individual try/catches handle errors
+      }
+    }
+
+    loadInitialData();
+    return () => {
+      mounted = false;
+    };
+  }, []);
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
+  const [currentRoute, setCurrentRoute] = useState<AppRoute>('dashboard');
 
   useEffect(() => {
     registerAuthTokenProvider(() => workspace.session?.token ?? null);
@@ -118,18 +227,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [addToast]
   );
 
-  const requestInstagramConnection = useCallback(
-    async (username: string) => {
-      const next = await instagramService.requestConnection(username);
-      setWorkspace((prev) => ({ ...prev, instagram: next }));
-      addToast({
-        type: 'info',
-        title: 'درخواست اتصال ثبت شد',
-        description: 'اتصال نهایی پس از تایید مجوز متا در سرور برقرار می‌شود.',
-      });
-      return next;
+  const initiateOAuth = useCallback(
+    (redirectTo?: string) => {
+      instagramService.initiateOAuth(redirectTo);
     },
-    [addToast]
+    []
+  );
+
+  const getOAuthPages = useCallback(
+    async (state: string): Promise<MetaPage[]> => {
+      return instagramService.getOAuthPages(state);
+    },
+    []
+  );
+
+  const getStatus = useCallback(async () => {
+    try {
+      const instagram = await instagramService.getStatus();
+      setWorkspace((prev) => ({ ...prev, instagram }));
+      return instagram;
+    } catch {
+      // Ignore errors
+    }
+  }, []);
+
+  const connectPage = useCallback(
+    async (page: {
+      pageId: string;
+      pageAccessToken: string;
+      instagramAccountId?: string;
+      instagramUsername?: string;
+      projectId?: string;
+    }): Promise<{ ok: boolean; page: any }> => {
+      const result = await instagramService.connectPage(page);
+      if (result.ok) {
+        await getStatus();
+        addToast({
+          type: 'success',
+          title: 'صفحه اینستاگرام متصل شد',
+          description: `صفحه ${result.page.instagramUsername || result.page.pageId} با موفقیت به سیستم وصل شد.`,
+        });
+      }
+      return result;
+    },
+    [addToast, getStatus]
   );
 
   const disconnectInstagram = useCallback(async () => {
@@ -252,7 +393,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     loginWithSession,
     logout,
     updateProfile,
-    requestInstagramConnection,
+    getStatus,
+    initiateOAuth,
+    getOAuthPages,
+    connectPage,
     disconnectInstagram,
     simulateInstagramStatus,
     savePersonality,
