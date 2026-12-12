@@ -1,5 +1,5 @@
 import { envConfig } from '../config/env';
-import type { InstagramConnectionState, InstagramConnectionStatus } from '../types';
+import type { BotConfigPage, InstagramConnectionState, InstagramConnectionStatus } from '../types';
 import { apiClient } from './apiClient';
 import { delay, loadWorkspaceState, saveWorkspaceState } from './mockDatabase';
 
@@ -20,6 +20,11 @@ export interface MetaPage {
 }
 
 export const instagramService = {
+  async getBotConfigPages(): Promise<BotConfigPage[]> {
+    const data = await apiClient.get<{ pages: BotConfigPage[] }>('/api/pages');
+    return data.pages;
+  },
+
   async getStatus(): Promise<InstagramConnectionState> {
     if (!envConfig.useMockApi) {
       return apiClient.get<InstagramConnectionState>('/api/instagram/connection');

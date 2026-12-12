@@ -4,21 +4,21 @@ import { apiClient } from './apiClient';
 import { delay, loadWorkspaceState, saveWorkspaceState } from './mockDatabase';
 
 export const businessService = {
-  async getProfile(): Promise<BusinessProfile> {
-    if (!envConfig.useMockApi) {
-      return apiClient.get<BusinessProfile>('/api/business/profile');
+  async getProfile(projectId?: string): Promise<BusinessProfile> {
+    if (!envConfig.useMockApi || envConfig.useBotConfigApi || apiClient.hasBotApiToken()) {
+      return apiClient.get<BusinessProfile>(`/api/business/profile${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`);
     }
     await delay(160);
     return loadWorkspaceState().business;
   },
 
-  async saveProfile(profile: BusinessProfile): Promise<BusinessProfile> {
+  async saveProfile(profile: BusinessProfile, projectId?: string): Promise<BusinessProfile> {
     if (!profile.businessName.trim()) {
       throw new Error('نام کسب‌وکار نمی‌تواند خالی باشد.');
     }
 
-    if (!envConfig.useMockApi) {
-      return apiClient.put<BusinessProfile>('/api/business/profile', profile);
+    if (!envConfig.useMockApi || envConfig.useBotConfigApi || apiClient.hasBotApiToken()) {
+      return apiClient.put<BusinessProfile>(`/api/business/profile${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`, profile);
     }
 
     await delay(380);

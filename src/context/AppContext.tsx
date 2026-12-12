@@ -1,6 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { assistantService } from '../services/assistantService';
-import { registerAuthTokenProvider } from '../services/apiClient';
+import { registerAuthTokenProvider, registerBotApiTokenProvider } from '../services/apiClient';
 import { authService } from '../services/authService';
 import { businessService } from '../services/businessService';
 import { computeSetupReadiness } from '../services/dashboardService';
@@ -12,6 +12,7 @@ import type {
   AssistantPersonality,
   AssistantRuntimeSettings,
   AuthSession,
+  BotConfigPage,
   BusinessProfile,
   InstagramConnectionState,
   InstagramConnectionStatus,
@@ -24,6 +25,12 @@ import type {
 
 interface AppContextValue {
   session: AuthSession | null;
+  isBotApiConnected: boolean;
+  setBotApiToken: (token: string) => void;
+  botConfigPages: BotConfigPage[];
+  selectedBotProjectId: string;
+  refreshBotConfigPages: () => Promise<BotConfigPage[]>;
+  selectBotProject: (projectId: string) => Promise<void>;
   instagram: InstagramConnectionState;
   personality: AssistantPersonality;
   business: BusinessProfile;
@@ -106,14 +113,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return loadWorkspaceState();
   });
+  const [botApiToken, setBotApiTokenState] = useState('');
+  const botApiTokenRef = useRef('');
+  const [botConfigPages, setBotConfigPages] = useState<BotConfigPage[]>([]);
+  const [selectedBotProjectId, setSelectedBotProjectId] = useState('');
+
+  const setBotApiToken = useCallback((token: string) => {
+    const normalizedToken = token.trim();
+    botApiTokenRef.current = normalizedToken;
+    setBotApiTokenState(normalizedToken);
+  }, []);
+
+  const refreshBotConfigPages = useCallback(async () => {
+    const pages = await instagramService.getBotConfigPages();
+    setBotConfigPages(pages);
+    const projectId = pages.find((page) => page.projectId === selectedBotProjectId)?.projectId
+      ?? pages[0]?.projectId
+      ?? '';
+    setSelectedBotProjectId(projectId);
+    const [personality, business] = await Promise.all([
+      assistantService.getPersonality(projectId || undefined),
+      businessService.getProfile(projectId || undefined),
+    ]);
+    setWorkspace((prev) => ({ ...prev, personality, business }));
+    return pages;
+  }, [selectedBotProjectId]);
+
+  const selectBotProject = useCallback(async (projectId: string) => {
+    if (!botConfigPages.some((page) => page.projectId === projectId)) return;
+    setSelectedBotProjectId(projectId);
+    const [personality, business] = await Promise.all([
+      assistantService.getPersonality(projectId),
+      businessService.getProfile(projectId),
+    ]);
+    setWorkspace((prev) => ({ ...prev, personality, business }));
+  }, [botConfigPages]);
 
   useEffect(() => {
     registerAuthTokenProvider(() => workspace.session?.token ?? null);
+    registerBotApiTokenProvider(() => botApiTokenRef.current || null);
   }, [workspace.session]);
 
   // Load data from backend when not using mock API
   useEffect(() => {
-    if (envConfig.useMockApi) return;
+    if (envConfig.useMockApi && !envConfig.useBotConfigApi) return;
 
     let mounted = true;
 
@@ -127,9 +170,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // Ignore, will show disconnected
         }
 
+        let projectId: string | undefined;
+        try {
+          const pages = await instagramService.getBotConfigPages();
+          if (mounted) {
+            setBotConfigPages(pages);
+            projectId = pages[0]?.projectId;
+            setSelectedBotProjectId(projectId ?? '');
+          }
+        } catch {
+          // The page list is available only when the bot config API is connected.
+        }
+
         // Load personality
         try {
-          const personality = await assistantService.getPersonality();
+          const personality = await assistantService.getPersonality(projectId);
           if (mounted) setWorkspace((prev) => ({ ...prev, personality }));
         } catch {
           // Ignore, will show empty
@@ -145,7 +200,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // Load business profile
         try {
-          const business = await businessService.getProfile();
+          const business = await businessService.getProfile(projectId);
           if (mounted) setWorkspace((prev) => ({ ...prev, business }));
         } catch {
           // Ignore, will show empty
@@ -162,10 +217,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
   const [currentRoute, setCurrentRoute] = useState<AppRoute>('dashboard');
-
-  useEffect(() => {
-    registerAuthTokenProvider(() => workspace.session?.token ?? null);
-  }, [workspace.session]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -202,6 +253,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = useCallback(async () => {
     await authService.logout();
+    botApiTokenRef.current = '';
+    setBotApiTokenState('');
     setWorkspace((prev) => ({ ...prev, session: null }));
     setCurrentRoute('dashboard');
     addToast({
@@ -312,7 +365,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const savePersonality = useCallback(
     async (next: AssistantPersonality) => {
-      const saved = await assistantService.savePersonality(next);
+      const saved = await assistantService.savePersonality(next, selectedBotProjectId || undefined);
       setWorkspace((prev) => ({ ...prev, personality: saved }));
       addToast({
         type: 'success',
@@ -320,12 +373,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         description: `سبک گفتگوی «${saved.assistantName}» در پیش‌نمایش و تنظیمات اعمال شد.`,
       });
     },
-    [addToast]
+    [addToast, selectedBotProjectId]
   );
 
   const saveBusiness = useCallback(
     async (next: BusinessProfile) => {
-      const saved = await businessService.saveProfile(next);
+      const saved = await businessService.saveProfile(next, selectedBotProjectId || undefined);
       setWorkspace((prev) => ({ ...prev, business: saved }));
       addToast({
         type: 'success',
@@ -333,7 +386,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         description: 'اطلاعات محصولات، قوانین و سوالات متداول به‌روزرسانی گردید.',
       });
     },
-    [addToast]
+    [addToast, selectedBotProjectId]
   );
 
   const updateSettings = useCallback(
@@ -382,6 +435,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const value: AppContextValue = {
     session: workspace.session,
+    isBotApiConnected: Boolean(botApiToken),
+    setBotApiToken,
+    botConfigPages,
+    selectedBotProjectId,
+    refreshBotConfigPages,
+    selectBotProject,
     instagram: workspace.instagram,
     personality: workspace.personality,
     business: workspace.business,

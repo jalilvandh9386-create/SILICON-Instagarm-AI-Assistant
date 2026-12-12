@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw, Save, Send, Smartphone, Sparkles } from 'lucide-react';
 import { Avatar } from '../components/ui/Avatar';
 import { Button } from '../components/ui/Button';
 import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
+import { BotProjectSelector } from '../components/BotProjectSelector';
 import { useApp } from '../context/AppContext';
+import { assistantService } from '../services/assistantService';
+import { ApiError } from '../services/apiClient';
 import { CUSTOMER_PREVIEW_AVATAR_URL } from '../services/mockDatabase';
 import type {
   AssistantPersonality,
@@ -16,6 +19,7 @@ import type {
 } from '../types';
 
 type PreviewScenario = 'inquiry' | 'complaint' | 'unknown';
+type PreviewMessage = { role: 'user' | 'assistant'; text: string };
 
 const TONE_OPTIONS: Array<{ value: CommunicationTone; label: string; hint: string }> = [
   { value: 'warm_friendly', label: 'صمیمی و گرم', hint: 'نزدیک، خودمانی و دلنشین' },
@@ -44,103 +48,33 @@ const GREETING_PRESETS = [
   'سلام وقت بخیر؛ خوشحالیم که به ما پیام دادید. در چه موردی می‌تونم کمکتون کنم؟',
 ];
 
-function buildSimulatedReply(
-  p: AssistantPersonality,
-  businessName: string,
-  firstProduct: string,
-  shippingPolicy: string,
-  scenario: PreviewScenario,
-  customQuestion?: string
-): string {
-  const isFormal = p.formality >= 4;
-  const emoji =
-    p.emojiUsage === 'none'
-      ? ''
-      : p.emojiUsage === 'subtle'
-      ? ' ✨'
-      : ' ✨🌿';
-
-  const opener =
-    p.greetingBehavior.trim().length > 0
-      ? p.greetingBehavior.trim()
-      : isFormal
-      ? `سلام و احترام؛ ${p.assistantName} از ${businessName} در خدمت شما هستم.`
-      : `سلام عزیزم؛ ${p.assistantName} از ${businessName} هستم.`;
-
-  if (scenario === 'complaint') {
-    const empathy =
-      p.complaintHandling === 'empathetic_escalate'
-        ? isFormal
-          ? 'بابت این تجربه ناخوشایند صمیمانه پوزش می‌طلبیم. موضوع را همین حالا برای بررسی فوری به همکاران پشتیبانی ارجاع می‌دهم'
-          : 'خیلی متاسفیم که این اتفاق افتاده و کاملاً حق با شماست. همین الان موضوع رو به همکار پشتیبانی ارجاع می‌دم تا سریع پیگیری بشه'
-        : p.complaintHandling === 'collect_order_details'
-        ? isFormal
-          ? 'بابت تاخیر پیش‌آمده عذرخواهی می‌کنیم. لطفاً شماره سفارش و نام خود را ارسال فرمایید تا وضعیت بسته بلافاصله بررسی شود'
-          : 'بابت تاخیر پیش‌آمده خیلی عذر می‌خوایم. لطفاً شماره سفارش یا نام‌تون رو بفرستید تا همین الان پیگیری کنیم'
-        : isFormal
-        ? 'از صبوری شما سپاسگزاریم و بابت مشکل پیش‌آمده عذرخواهی می‌کنیم. راهنمای پیگیری برای شما ارسال می‌شود'
-        : 'ممنون که اطلاع دادید و بابتش عذرخواهی می‌کنیم؛ الان راهنمای پیگیری رو براتون می‌فرستم';
-
-    return p.responseLength === 'concise'
-      ? `${empathy}.${emoji}`
-      : `${empathy}. رضایت شما برای ${businessName} اولویت اصلی است و نتیجه را به شما اطلاع می‌دهیم.${emoji}`;
-  }
-
-  if (scenario === 'unknown') {
-    const unknownText =
-      p.unknownQuestionHandling === 'handoff_to_human'
-        ? isFormal
-          ? 'برای پاسخ دقیق به این پرسش، پیام شما را به کارشناس متخصص مجموعه منتقل می‌کنم تا در کوتاه‌ترین زمان راهنمایی‌تان کنند.'
-          : 'برای اینکه پاسخ کاملاً دقیق بگیرید، سوالتون رو برای کارشناس مجموعه ارسال می‌کنم تا خیلی زود راهنمایی‌تون کنن.'
-        : p.unknownQuestionHandling === 'request_phone_number'
-        ? isFormal
-          ? 'این مورد نیازمند بررسی تخصصی است؛ در صورت تمایل شماره تماس خود را ارسال بفرمایید تا همکاران ما با شما تماس بگیرند.'
-          : 'این مورد نیاز به بررسی دقیق‌تر داره؛ لطفاً شماره تماس‌تون رو بفرستید تا همکارامون باهاتون تماس بگیرن.'
-        : isFormal
-        ? 'اطلاعات دقیق این موضوع در حال حاضر در دسترس من نیست؛ همکاران پشتیبانی در ساعات کاری پاسخگوی شما خواهند بود.'
-        : 'متاسفانه الان اطلاعات دقیق این مورد رو ندارم؛ همکاران ما در ساعات کاری با کمال میل راهنمایی‌تون می‌کنن.';
-
-    return `${unknownText}${emoji}`;
-  }
-
-  // Inquiry or custom test question
-  const toneFlavor =
-    p.tone === 'luxury_refined'
-      ? isFormal
-        ? 'با کمال میل اطلاعات را تقدیم می‌کنم.'
-        : 'با افتخار راهنمایی‌تون می‌کنم.'
-      : p.tone === 'energetic_creative'
-      ? 'خوشحالیم که انتخاب‌تون ما هستیم!'
-      : p.tone === 'professional_respectful'
-      ? 'در ادامه جزئیات دقیق را ملاحظه می‌فرمایید.'
-      : 'خیلی خوشحالیم که پیام دادید.';
-
-  if (customQuestion && customQuestion.trim().length > 0) {
-    if (p.responseLength === 'concise') {
-      return `${opener}\nدر خصوص «${customQuestion.trim()}»: جزئیات ${firstProduct} و زمان ارسال مطابق سیاست ${businessName} آماده ثبت سفارش است.${emoji}`;
-    }
-    return `${opener}\n${toneFlavor} درباره پرسش شما پیرامون «${customQuestion.trim()}»، محصول ${firstProduct} هم‌اکنون موجود است. ${shippingPolicy}${emoji}`;
-  }
-
-  if (p.responseLength === 'concise') {
-    return `${opener}\n${firstProduct} موجود است و ارسال در تهران ۲۴ ساعته انجام می‌شود.${emoji}`;
-  }
-
-  if (p.responseLength === 'detailed') {
-    return `${opener}\n${toneFlavor} درباره ${firstProduct}، تمامی سایزها و رنگ‌های منتخب با ضمانت اصالت و بسته‌بندی اختصاصی در ${businessName} موجود هستند.\n${shippingPolicy}${emoji}`;
-  }
-
-  return `${opener}\n${toneFlavor} ${firstProduct} موجود است. ${shippingPolicy}${emoji}`;
-}
-
 export const PersonalityPage: React.FC = () => {
-  const { personality, business, instagram, savePersonality } = useApp();
+  const {
+    personality,
+    business,
+    instagram,
+    savePersonality,
+    isBotApiConnected,
+    setBotApiToken,
+    refreshBotConfigPages,
+    selectedBotProjectId,
+  } = useApp();
 
   const [draft, setDraft] = useState<AssistantPersonality>(personality);
   const [scenario, setScenario] = useState<PreviewScenario>('inquiry');
   const [customTestInput, setCustomTestInput] = useState('');
   const [activeCustomQuestion, setActiveCustomQuestion] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [isPreviewing, setIsPreviewing] = useState(false);
+  const [previewNeedsToken, setPreviewNeedsToken] = useState(false);
+  const [previewApiReady, setPreviewApiReady] = useState(false);
+  const [apiTokenInput, setApiTokenInput] = useState('');
+  const [previewTurnId, setPreviewTurnId] = useState(0);
+  const [previewMessages, setPreviewMessages] = useState<PreviewMessage[]>([]);
+  const previewMessagesRef = useRef<PreviewMessage[]>([]);
+  const lastCompletedTurnId = useRef<number | null>(null);
+  const previewStreamRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setDraft(personality);
@@ -170,7 +104,22 @@ export const PersonalityPage: React.FC = () => {
     if (!customTestInput.trim()) return;
     setScenario('inquiry');
     setActiveCustomQuestion(customTestInput.trim());
+    setPreviewTurnId((turnId) => turnId + 1);
     setCustomTestInput('');
+  };
+
+  const handleConnectBotApi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!apiTokenInput.trim()) return;
+    setBotApiToken(apiTokenInput);
+    try {
+      await refreshBotConfigPages();
+      setApiTokenInput('');
+      setPreviewApiReady(false);
+    } catch {
+      setBotApiToken('');
+      setPreviewError('اتصال به بات ناموفق بود؛ توکن مدیریتی و آدرس سرور را بررسی کنید.');
+    }
   };
 
   const sampleCustomerPrompt =
@@ -181,14 +130,73 @@ export const PersonalityPage: React.FC = () => {
       : activeCustomQuestion ||
         `سلام وقت بخیر، درباره ${business.products[0]?.name ?? 'محصولات شما'} و زمان ارسال سوال داشتم.`;
 
-  const previewReply = buildSimulatedReply(
-    draft,
-    business.businessName,
-    business.products[0]?.name ?? 'محصول منتخب',
-    business.shippingPolicy,
-    scenario,
-    scenario === 'inquiry' ? activeCustomQuestion : undefined
-  );
+  useEffect(() => {
+    let current = true;
+    setIsPreviewing(true);
+    setPreviewError('');
+    const timeout = window.setTimeout(async () => {
+      try {
+        const completedHistory = previewMessagesRef.current;
+        const history = lastCompletedTurnId.current === previewTurnId
+          ? completedHistory.slice(0, -2)
+          : completedHistory;
+        const reply = await assistantService.preview(
+          draft,
+          business,
+          sampleCustomerPrompt,
+          history.slice(-8),
+          selectedBotProjectId || undefined
+        );
+        if (current) {
+          setPreviewNeedsToken(false);
+          setPreviewApiReady(true);
+          const nextMessages = [
+            ...history,
+            { role: 'user' as const, text: sampleCustomerPrompt },
+            { role: 'assistant' as const, text: reply },
+          ].slice(-8);
+          previewMessagesRef.current = nextMessages;
+          lastCompletedTurnId.current = previewTurnId;
+          setPreviewMessages(nextMessages);
+        }
+      } catch (error) {
+        if (current) {
+          setPreviewNeedsToken(error instanceof ApiError && error.status === 403);
+          setPreviewApiReady(false);
+          setPreviewError(
+            error instanceof ApiError && error.status === 403
+              ? 'برای دسترسی داشبورد به پاسخ هوش مصنوعی، توکن مدیریتی بات را وارد کنید.'
+              : error instanceof ApiError && error.status === 404
+              ? 'نسخه فعلی سرور بات API پیش‌نمایش را ندارد؛ سرور را با کد جدید راه‌اندازی کنید.'
+              : error instanceof ApiError && error.status === 409
+              ? 'صفحه انتخاب‌شده دیگر به بات متصل نیست؛ اتصال صفحات را بررسی کنید.'
+              : error instanceof ApiError && error.status === 503
+              ? 'کلید OPENAI_API_KEY روی سرور بات تنظیم نشده است.'
+              : error instanceof ApiError && error.status === 408
+              ? 'تولید پاسخ بیش از حد طول کشید؛ دوباره تلاش کنید.'
+              : error instanceof ApiError && error.status === 429
+              ? 'سقف آزمایش موقت پر شده است؛ کمی بعد دوباره تلاش کنید.'
+              : error instanceof ApiError && error.status === 502
+              ? 'اتصال به بات برقرار است اما سرویس هوش مصنوعی پاسخ نداد؛ پیکربندی OPENAI_API_KEY و مدل را بررسی کنید.'
+              : 'پیش‌نمایش زنده به سرور بات وصل نشد؛ آدرس و در دسترس بودن سرور را بررسی کنید.'
+          );
+        }
+      } finally {
+        if (current) setIsPreviewing(false);
+      }
+    }, 650);
+    return () => {
+      current = false;
+      window.clearTimeout(timeout);
+    };
+  }, [draft, business, sampleCustomerPrompt, previewTurnId, isBotApiConnected, selectedBotProjectId]);
+
+  const currentTurnRecorded = lastCompletedTurnId.current === previewTurnId;
+
+  useEffect(() => {
+    const stream = previewStreamRef.current;
+    if (stream) stream.scrollTop = stream.scrollHeight;
+  }, [previewMessages, sampleCustomerPrompt, isPreviewing, previewError]);
 
   return (
     <div className="space-y-6 animate-page-enter">
@@ -226,6 +234,8 @@ export const PersonalityPage: React.FC = () => {
           </Button>
         </div>
       </div>
+
+      <BotProjectSelector />
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Start Column: Personality Configuration Controls */}
@@ -500,6 +510,7 @@ export const PersonalityPage: React.FC = () => {
                   onClick={() => {
                     setScenario(item.id);
                     if (item.id !== 'inquiry') setActiveCustomQuestion('');
+                    setPreviewTurnId((turnId) => turnId + 1);
                   }}
                   className={`flex min-w-0 w-full items-center justify-center rounded-xl px-1.5 py-2 text-center text-[10px] font-medium leading-4 whitespace-normal transition-colors cursor-pointer ${
                     scenario === item.id
@@ -513,21 +524,61 @@ export const PersonalityPage: React.FC = () => {
             </div>
 
             {/* Conversation Stream */}
-            <div dir="rtl" className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere]">
+            <div ref={previewStreamRef} dir="rtl" className="min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere]">
               <div className="space-y-4">
-                {/* Customer Bubble */}
-                <div className="flex justify-start">
-                  <div key={sampleCustomerPrompt} className="silicon-phone-chat-content w-fit max-w-full rounded-2xl rounded-tr-sm border border-white bg-white/80 px-3 py-3 text-xs leading-relaxed text-[#181E34] shadow-sm motion-safe:animate-[siliconMessageIn_420ms_ease-out]">
-                    {sampleCustomerPrompt}
+                {previewMessages.map((message, index) => (
+                  <div key={`${index}-${message.role}`} className={`flex ${message.role === 'user' ? 'justify-start' : 'justify-end'}`}>
+                    <div className={`silicon-phone-chat-content w-fit max-w-full rounded-2xl px-3 py-3 text-xs leading-relaxed shadow-sm whitespace-pre-line ${message.role === 'user' ? 'rounded-tr-sm border border-white bg-white/80 text-[#181E34]' : 'rounded-tl-sm bg-[#103B2E] text-white'}`}>
+                      {message.text}
+                    </div>
                   </div>
-                </div>
-
-                {/* Assistant Live Reply Bubble */}
-                <div className="flex justify-end">
-                  <div key={previewReply} className="silicon-phone-chat-content w-fit max-w-full rounded-2xl rounded-tl-sm bg-[#103B2E] px-3 py-3 text-xs leading-relaxed text-white shadow-[0_12px_24px_-10px_rgba(7,31,24,0.28)] whitespace-pre-line motion-safe:animate-[siliconMessageIn_520ms_ease-out]">
-                    {previewReply}
+                ))}
+                {!currentTurnRecorded && (
+                  <div className="flex justify-start">
+                    <div className="silicon-phone-chat-content w-fit max-w-full rounded-2xl rounded-tr-sm border border-white bg-white/80 px-3 py-3 text-xs leading-relaxed text-[#181E34] shadow-sm">
+                      {sampleCustomerPrompt}
+                    </div>
                   </div>
-                </div>
+                )}
+                {(isPreviewing || previewError) && (
+                  <div className="flex justify-end">
+                    <div className={`silicon-phone-chat-content w-fit max-w-full rounded-2xl rounded-tl-sm px-3 py-3 text-xs leading-relaxed shadow-sm whitespace-pre-line ${previewError ? 'bg-[#8F2E3B] text-white' : 'bg-[#103B2E] text-white'}`}>
+                      {isPreviewing ? 'در حال دریافت پاسخ واقعی از هوش مصنوعی…' : previewError}
+                    </div>
+                  </div>
+                )}
+                {previewNeedsToken && (
+                  <form onSubmit={handleConnectBotApi} className="space-y-3 rounded-2xl border border-white/70 bg-white/75 p-3">
+                    <Input
+                      label="توکن مدیریتی بات (ADMIN_TOKEN)"
+                      type="password"
+                      autoComplete="current-password"
+                      value={apiTokenInput}
+                      onChange={(event) => setApiTokenInput(event.target.value)}
+                      placeholder="توکن سرور را وارد کنید"
+                      helperText="این توکن با OPENAI_API_KEY فرق دارد. فقط در حافظه نشست می‌ماند و با خروج یا تازه‌سازی پاک می‌شود؛ کلید OpenAI باید فقط روی سرور بات باشد."
+                    />
+                    <Button type="submit" size="sm" disabled={!apiTokenInput.trim()}>
+                      اتصال و دریافت پاسخ زنده
+                    </Button>
+                  </form>
+                )}
+                {isBotApiConnected && (
+                  <div className="flex items-center justify-between gap-3 text-[11px] text-[#4A516B]">
+                    <span>{previewApiReady ? 'پاسخ زنده از هوش مصنوعی متصل است.' : 'توکن فقط برای این نشست وارد شده است.'}</span>
+                    <button
+                      type="button"
+                      className="font-semibold text-[#8F2E3B] hover:underline"
+                      onClick={() => {
+                        setBotApiToken('');
+                        setPreviewNeedsToken(true);
+                        setPreviewApiReady(false);
+                      }}
+                    >
+                      قطع اتصال
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Active Personality Metadata Summary */}

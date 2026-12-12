@@ -1,24 +1,24 @@
 import { envConfig } from '../config/env';
-import type { AssistantPersonality, AssistantRuntimeSettings } from '../types';
+import type { AssistantPersonality, AssistantRuntimeSettings, BusinessProfile } from '../types';
 import { apiClient } from './apiClient';
 import { delay, loadWorkspaceState, saveWorkspaceState } from './mockDatabase';
 
 export const assistantService = {
-  async getPersonality(): Promise<AssistantPersonality> {
-    if (!envConfig.useMockApi) {
-      return apiClient.get<AssistantPersonality>('/api/assistant/personality');
+  async getPersonality(projectId?: string): Promise<AssistantPersonality> {
+    if (!envConfig.useMockApi || envConfig.useBotConfigApi || apiClient.hasBotApiToken()) {
+      return apiClient.get<AssistantPersonality>(`/api/assistant/personality${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`);
     }
     await delay(160);
     return loadWorkspaceState().personality;
   },
 
-  async savePersonality(personality: AssistantPersonality): Promise<AssistantPersonality> {
+  async savePersonality(personality: AssistantPersonality, projectId?: string): Promise<AssistantPersonality> {
     if (!personality.assistantName.trim()) {
       throw new Error('وارد کردن نام دستیار الزامی است.');
     }
 
-    if (!envConfig.useMockApi) {
-      return apiClient.put<AssistantPersonality>('/api/assistant/personality', personality);
+    if (!envConfig.useMockApi || envConfig.useBotConfigApi || apiClient.hasBotApiToken()) {
+      return apiClient.put<AssistantPersonality>(`/api/assistant/personality${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`, personality);
     }
 
     await delay(380);
@@ -31,6 +31,22 @@ export const assistantService = {
     };
     saveWorkspaceState({ ...state, personality: cleaned });
     return cleaned;
+  },
+
+  async preview(
+    personality: AssistantPersonality,
+    business: BusinessProfile,
+    question: string,
+    history: { role: 'user' | 'assistant'; text: string }[] = [],
+    projectId?: string
+  ): Promise<string> {
+    const result = await apiClient.post<{ reply: string }>(`/api/assistant/preview${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`, {
+      personality,
+      business,
+      question,
+      history,
+    }, 35000);
+    return result.reply;
   },
 
   async getSettings(): Promise<AssistantRuntimeSettings> {

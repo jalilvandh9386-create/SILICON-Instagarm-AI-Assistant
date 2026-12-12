@@ -34,16 +34,19 @@ export const DEFAULT_BUSINESS: BusinessProfile = {
     {
       id: 'prod-1',
       name: 'کت کتان تابستانه سری لونا',
-      summary: 'در ۴ رنگ خنثی · سایزبندی S تا XL · قیمت ۲٬۸۵۰٬۰۰۰ تومان',
+      price: '۲٬۸۵۰٬۰۰۰ تومان',
+      summary: 'در ۴ رنگ خنثی · سایزبندی S تا XL',
     },
     {
       id: 'prod-2',
       name: 'شال ابریشم دست‌چاپ آیریس',
-      summary: 'بسته‌بندی کادویی اختصاصی · قیمت ۱٬۴۲۰٬۰۰۰ تومان',
+      price: '۱٬۴۲۰٬۰۰۰ تومان',
+      summary: 'بسته‌بندی کادویی اختصاصی',
     },
     {
       id: 'prod-3',
       name: 'دوخت سفارشی بر اساس سایز شخصی',
+      price: '',
       summary: 'تحویل ۷ تا ۱۰ روز کاری پس از ثبت اندازه',
     },
   ],
@@ -112,7 +115,12 @@ export function loadWorkspaceState(): WorkspaceState {
         ...defaults.business,
         ...(parsed.business ?? {}),
         products: Array.isArray(parsed.business?.products)
-          ? parsed.business.products
+          ? parsed.business.products.map((product) => ({
+              ...product,
+              price: typeof product?.price === 'string'
+                ? product.price
+                : typeof product?.price === 'number' && Number.isFinite(product.price) ? String(product.price) : '',
+            }))
           : defaults.business.products,
         faqs: Array.isArray(parsed.business?.faqs)
           ? parsed.business.faqs

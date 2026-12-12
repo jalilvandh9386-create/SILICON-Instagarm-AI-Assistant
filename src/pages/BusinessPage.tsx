@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, RotateCcw, Save, Trash2, Upload } from 'lucide-react';
 import { Button } from '../components/ui/Button';
 import { Input, Textarea } from '../components/ui/Input';
 import { Select } from '../components/ui/Select';
 import { useApp } from '../context/AppContext';
 import { computeBusinessCompletionPercent } from '../services/dashboardService';
+import { ApiError } from '../services/apiClient';
+import { BotProjectSelector } from '../components/BotProjectSelector';
 import type { BusinessProfile } from '../types';
 
 function toPersianDigits(num: number): string {
@@ -23,15 +25,153 @@ const BUSINESS_CATEGORIES = [
   { value: 'سایر خدمات و فروشگاه‌ها', label: 'سایر خدمات و فروشگاه‌ها' },
 ];
 
+type CsvProduct = { name: string; price: string; summary: string };
+
+function detectCsvDelimiter(text: string): ',' | ';' {
+  let commas = 0;
+  let semicolons = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      if (quoted && text[i + 1] === '"') i++;
+      else quoted = !quoted;
+    } else if (!quoted && (char === '\n' || char === '\r')) {
+      break;
+    } else if (!quoted && char === ',') {
+      commas++;
+    } else if (!quoted && char === ';') {
+      semicolons++;
+    }
+  }
+  return semicolons > commas ? ';' : ',';
+}
+
+function parseCsvRows(text: string, delimiter: ',' | ';'): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let quoted = false;
+  let quoteClosed = false;
+  let line = 1;
+
+  const finishRow = () => {
+    row.push(field);
+    if (row.some((cell) => cell.trim())) rows.push(row);
+    row = [];
+    field = '';
+    quoteClosed = false;
+  };
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const newline = char === '\n' || char === '\r';
+    const skipLf = char === '\r' && text[i + 1] === '\n';
+
+    if (quoted) {
+      if (char === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          quoted = false;
+          quoteClosed = true;
+        }
+      } else if (newline) {
+        field += '\n';
+        line++;
+        if (skipLf) i++;
+      } else {
+        field += char;
+      }
+      continue;
+    }
+
+    if (quoteClosed) {
+      if (char === ' ' || char === '\t') continue;
+      if (char === delimiter) {
+        row.push(field);
+        field = '';
+        quoteClosed = false;
+        continue;
+      }
+      if (newline) {
+        finishRow();
+        line++;
+        if (skipLf) i++;
+        continue;
+      }
+      throw new Error(`ساختار نقل‌قول CSV در خط ${line} معتبر نیست.`);
+    }
+
+    if (char === '"') {
+      if (field.trim()) throw new Error(`علامت نقل‌قول در خط ${line} در جای نادرست است.`);
+      field = '';
+      quoted = true;
+    } else if (char === delimiter) {
+      row.push(field);
+      field = '';
+    } else if (newline) {
+      finishRow();
+      line++;
+      if (skipLf) i++;
+    } else {
+      field += char;
+    }
+  }
+
+  if (quoted) throw new Error('یک علامت نقل‌قول در فایل CSV بسته نشده است.');
+  if (row.length || field || quoteClosed) finishRow();
+  return rows;
+}
+
+function parseProductsCsv(source: string): CsvProduct[] {
+  const text = source.replace(/^\uFEFF/, '');
+  if (!text.trim()) throw new Error('فایل CSV خالی است.');
+  const rows = parseCsvRows(text, detectCsvDelimiter(text));
+  if (rows.length < 2) throw new Error('فایل باید یک ردیف عنوان و دست‌کم یک محصول داشته باشد.');
+
+  const normalizeHeader = (header: string) => header.trim().toLocaleLowerCase().replace(/[_\s]+/g, ' ');
+  const headers = rows[0].map(normalizeHeader);
+  const nameIndex = headers.findIndex((header) => ['name', 'product', 'product name', 'نام', 'نام محصول', 'عنوان محصول'].includes(header));
+  const priceIndex = headers.findIndex((header) => ['price', 'قیمت', 'قیمت محصول'].includes(header));
+  const summaryIndex = headers.findIndex((header) => ['summary', 'description', 'details', 'توضیحات', 'مشخصات', 'توضیحات محصول'].includes(header));
+  if (nameIndex < 0) throw new Error('ستون نام محصول پیدا نشد؛ از عنوان name یا نام محصول استفاده کنید.');
+
+  const dataRows = rows.slice(1);
+  if (dataRows.length > 100) throw new Error('در هر بار حداکثر ۱۰۰ محصول را می‌توانید وارد کنید.');
+  return dataRows.map((cells, index) => {
+    const rowNumber = index + 2;
+    const name = (cells[nameIndex] ?? '').trim();
+    const price = priceIndex < 0 ? '' : (cells[priceIndex] ?? '').trim();
+    const summary = summaryIndex < 0 ? '' : (cells[summaryIndex] ?? '').trim();
+    if (!name) throw new Error(`نام محصول در ردیف ${rowNumber} خالی است.`);
+    if (name.length > 200) throw new Error(`نام محصول در ردیف ${rowNumber} بیش از ۲۰۰ نویسه است.`);
+    if (price.length > 100) throw new Error(`قیمت محصول در ردیف ${rowNumber} بیش از ۱۰۰ نویسه است.`);
+    if (summary.length > 1000) throw new Error(`توضیحات محصول در ردیف ${rowNumber} بیش از ۱۰۰۰ نویسه است.`);
+    return { name, price, summary };
+  });
+}
+
 export const BusinessPage: React.FC = () => {
-  const { business, saveBusiness } = useApp();
+  const { business, saveBusiness, isBotApiConnected, setBotApiToken, refreshBotConfigPages } = useApp();
 
   const [draft, setDraft] = useState<BusinessProfile>(business);
   const [newProductName, setNewProductName] = useState('');
+  const [newProductPrice, setNewProductPrice] = useState('');
   const [newProductSummary, setNewProductSummary] = useState('');
+  const [isImportingCsv, setIsImportingCsv] = useState(false);
+  const [csvImportMessage, setCsvImportMessage] = useState('');
+  const [csvImportError, setCsvImportError] = useState('');
+  const [apiTokenInput, setApiTokenInput] = useState('');
+  const [apiConnectionError, setApiConnectionError] = useState('');
+  const [isConnectingApi, setIsConnectingApi] = useState(false);
   const [newFaqQuestion, setNewFaqQuestion] = useState('');
   const [newFaqAnswer, setNewFaqAnswer] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const csvInputRef = useRef<HTMLInputElement>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
 
   useEffect(() => {
     setDraft(business);
@@ -57,6 +197,29 @@ export const BusinessPage: React.FC = () => {
     }
   };
 
+  const handleConnectBotApi = async () => {
+    const token = apiTokenInput.trim();
+    if (!token) return;
+    setApiConnectionError('');
+    setIsConnectingApi(true);
+    setBotApiToken(token);
+    try {
+      await refreshBotConfigPages();
+      setApiTokenInput('');
+    } catch (error) {
+      setBotApiToken('');
+      setApiConnectionError(
+        error instanceof ApiError && error.status === 403
+          ? 'توکن نامعتبر است یا ADMIN_TOKEN روی سرور بات تنظیم نشده است.'
+          : error instanceof ApiError && error.status === 409
+          ? 'پروژه انتخاب‌شده به صفحه متصل نیست؛ فهرست صفحات اینستاگرام را بررسی کنید.'
+          : 'اتصال به بات ناموفق بود؛ سرور و مسیر API را بررسی کنید.'
+      );
+    } finally {
+      setIsConnectingApi(false);
+    }
+  };
+
   const handleAddProduct = () => {
     if (!newProductName.trim()) return;
     setDraft((prev) => ({
@@ -66,12 +229,72 @@ export const BusinessPage: React.FC = () => {
         {
           id: `prod-${Date.now()}`,
           name: newProductName.trim(),
+          price: newProductPrice.trim(),
           summary: newProductSummary.trim() || 'موجود برای ثبت سفارش',
         },
       ],
     }));
     setNewProductName('');
+    setNewProductPrice('');
     setNewProductSummary('');
+  };
+
+  const handleCsvImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+
+    setIsImportingCsv(true);
+    setCsvImportMessage('');
+    setCsvImportError('');
+    try {
+      if (file.size > 1_000_000) throw new Error('حجم فایل CSV نباید بیشتر از ۱ مگابایت باشد.');
+      const imported = parseProductsCsv(await file.text());
+      const current = draftRef.current;
+      const seenNames = new Set(current.products.map((product) => product.name.trim().toLocaleLowerCase()));
+      const additions: CsvProduct[] = [];
+      let duplicateCount = 0;
+      imported.forEach((product) => {
+        const key = product.name.toLocaleLowerCase();
+        if (seenNames.has(key)) {
+          duplicateCount++;
+          return;
+        }
+        seenNames.add(key);
+        additions.push(product);
+      });
+
+      if (current.products.length + additions.length > 100) {
+        throw new Error('مجموع محصولات فهرست نمی‌تواند بیشتر از ۱۰۰ مورد باشد.');
+      }
+      if (additions.length) {
+        const timestamp = Date.now();
+        const nextDraft = {
+          ...current,
+          products: [
+            ...current.products,
+            ...additions.map((product, index) => ({
+              id: `prod-csv-${timestamp}-${index}`,
+              name: product.name,
+              price: product.price,
+              summary: product.summary || 'موجود برای ثبت سفارش',
+            })),
+          ],
+        };
+        draftRef.current = nextDraft;
+        setDraft(nextDraft);
+      }
+
+      setCsvImportMessage(
+        additions.length
+          ? `${toPersianDigits(additions.length)} محصول اضافه شد؛ ${toPersianDigits(duplicateCount)} مورد تکراری نادیده گرفته شد.`
+          : `محصول جدیدی اضافه نشد؛ ${toPersianDigits(duplicateCount)} مورد تکراری بود.`
+      );
+    } catch (error) {
+      setCsvImportError(error instanceof Error ? error.message : 'خواندن فایل CSV ناموفق بود.');
+    } finally {
+      setIsImportingCsv(false);
+    }
   };
 
   const handleRemoveProduct = (id: string) => {
@@ -146,6 +369,8 @@ export const BusinessPage: React.FC = () => {
         </div>
       </div>
 
+      <BotProjectSelector />
+
       {/* Section 1: Business Identity & Contact */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 glass-panel rounded-3xl p-6 space-y-5">
@@ -213,12 +438,85 @@ export const BusinessPage: React.FC = () => {
           <div>
             <h2 className="text-base font-bold text-[#181E34]">محصولات و خدمات کلیدی</h2>
             <p className="text-xs text-[#4A516B]">
-              معرفی مهم‌ترین محصولات یا خدمات به همراه قیمت یا ویژگی شاخص
+              ستون‌های name,price,summary یا نام محصول,قیمت,توضیحات؛ مقادیر دارای کاما را داخل " " بگذارید. موارد تکراری نادیده گرفته می‌شوند.
+            </p>
+            <p dir="ltr" className="mt-1 text-[11px] text-[#4A516B]">
+              <code>name,price,summary</code>
             </p>
           </div>
-          <span className="text-xs font-semibold text-[#3B6B70] tabular-nums">
-            {toPersianDigits(draft.products.length)} مورد
-          </span>
+          <div className="flex shrink-0 items-center gap-3">
+            <span className="text-xs font-semibold text-[#3B6B70] tabular-nums">
+              {toPersianDigits(draft.products.length)} مورد
+            </span>
+            <input
+              ref={csvInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleCsvImport}
+              className="sr-only"
+              tabIndex={-1}
+              aria-label="انتخاب فایل CSV محصولات"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={<Upload size={14} />}
+              isLoading={isImportingCsv}
+              disabled={isImportingCsv || isSaving}
+              onClick={() => csvInputRef.current?.click()}
+            >
+              ورود CSV
+            </Button>
+          </div>
+        </div>
+
+        {csvImportMessage && <p role="status" className="text-xs text-[#176B50]">{csvImportMessage}</p>}
+        {csvImportError && <p role="alert" className="text-xs text-[#8F2E3B]">{csvImportError}</p>}
+
+        <div className="rounded-2xl border border-white/70 bg-white/45 p-4 space-y-3">
+          <div>
+            <p className="text-sm font-semibold text-[#181E34]">همگام‌سازی با بات اینستاگرام</p>
+            <p className="mt-1 text-xs leading-relaxed text-[#4A516B]">
+              برای استفاده قیمت‌ها و محصولات در پاسخ دایرکت، توکن ADMIN_TOKEN سرور را وصل کنید. در حالت ورود نمایشی، بدون اتصال ذخیره فقط در پیش‌نویس محلی داشبورد انجام می‌شود.
+            </p>
+          </div>
+          {isBotApiConnected && !isConnectingApi ? (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-[#176B50]">اتصال امن به بات برقرار است.</span>
+              <Button type="button" variant="secondary" size="sm" onClick={() => setBotApiToken('')}>
+                قطع اتصال
+              </Button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+              <div className="sm:col-span-8">
+                <Input
+                  label="توکن مدیریتی بات (ADMIN_TOKEN)"
+                  type="password"
+                  autoComplete="current-password"
+                  value={apiTokenInput}
+                  onChange={(event) => setApiTokenInput(event.target.value)}
+                  placeholder="توکن تنظیم‌شده در .env سرور بات"
+                  helperText="متفاوت از OPENAI_API_KEY است؛ فقط در حافظه نشست نگه داشته می‌شود."
+                />
+              </div>
+              <div className="sm:col-span-4">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  className="w-full"
+                  isLoading={isConnectingApi}
+                  disabled={isConnectingApi || !apiTokenInput.trim()}
+                  onClick={handleConnectBotApi}
+                >
+                  اتصال و بررسی
+                </Button>
+              </div>
+            </div>
+          )}
+          {apiConnectionError && <p role="alert" className="text-xs text-[#8F2E3B]">{apiConnectionError}</p>}
         </div>
 
         <div className="divide-y divide-white/55">
@@ -232,10 +530,11 @@ export const BusinessPage: React.FC = () => {
                 key={item.id}
                 className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
                   <input
                     type="text"
                     value={item.name}
+                    maxLength={200}
                     onChange={(e) =>
                       setDraft((prev) => ({
                         ...prev,
@@ -248,7 +547,24 @@ export const BusinessPage: React.FC = () => {
                   />
                   <input
                     type="text"
+                    value={item.price ?? ''}
+                    maxLength={100}
+                    aria-label={`قیمت ${item.name}`}
+                    onChange={(e) =>
+                      setDraft((prev) => ({
+                        ...prev,
+                        products: prev.products.map((p) =>
+                          p.id === item.id ? { ...p, price: e.target.value } : p
+                        ),
+                      }))
+                    }
+                    placeholder="قیمت، مثلاً ۱٬۹۵۰٬۰۰۰ تومان"
+                    className="bg-[#FFFDFA]/60 border border-white/75 rounded-xl px-3 py-2 text-xs text-[#4A516B] focus:outline-none focus:border-[#181E34]/40"
+                  />
+                  <input
+                    type="text"
                     value={item.summary}
+                    maxLength={1000}
                     onChange={(e) =>
                       setDraft((prev) => ({
                         ...prev,
@@ -275,20 +591,31 @@ export const BusinessPage: React.FC = () => {
 
         {/* Add New Product Row */}
         <div className="pt-3 border-t border-white/55 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-3">
             <Input
               label="عنوان محصول یا خدمت جدید"
               value={newProductName}
+              maxLength={200}
               onChange={(e) => setNewProductName(e.target.value)}
               placeholder="مثلاً شومیز لینن سری بهار"
             />
           </div>
-          <div className="sm:col-span-6">
+          <div className="sm:col-span-3">
             <Input
-              label="مشخصات و حدود قیمت"
+              label="قیمت محصول"
+              value={newProductPrice}
+              maxLength={100}
+              onChange={(e) => setNewProductPrice(e.target.value)}
+              placeholder="مثلاً ۱٬۹۵۰٬۰۰۰ تومان"
+            />
+          </div>
+          <div className="sm:col-span-4">
+            <Input
+              label="مشخصات محصول"
               value={newProductSummary}
+              maxLength={1000}
               onChange={(e) => setNewProductSummary(e.target.value)}
-              placeholder="مثلاً رنگ‌بندی کامل · قیمت ۱٬۹۵۰٬۰۰۰ تومان"
+              placeholder="مثلاً رنگ‌بندی کامل · سایز S تا XL"
             />
           </div>
           <div className="sm:col-span-2">

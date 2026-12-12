@@ -70,6 +70,13 @@ export interface MetaPage {
   instagramAccountId?: string;
 }
 
+export interface BotConfigPage {
+  pageId: string;
+  instagramAccountId?: string;
+  projectId: string;
+  projectName: string;
+}
+
 export interface AssistantPersonality {
   assistantName: string;
   tone: CommunicationTone;
@@ -86,6 +93,7 @@ export interface AssistantPersonality {
 export interface BusinessProductItem {
   id: string;
   name: string;
+  price: string;
   summary: string;
 }
 
